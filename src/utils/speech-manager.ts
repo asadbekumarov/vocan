@@ -9,6 +9,7 @@ let useSpeechRecognitionEvent: ((name: string, cb: (...args: any[]) => void) => 
 if (Platform.OS !== "web" && !isExpoGo) {
   try {
     const moduleName = "expo-speech-recognition";
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const speech = require(moduleName);
     SpeechRecModule = speech.ExpoSpeechRecognitionModule;
     useSpeechRecognitionEvent = speech.useSpeechRecognitionEvent;

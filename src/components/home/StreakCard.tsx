@@ -3,7 +3,7 @@
  * Shows current streak with animated fire icon, daily goal progress bar,
  * and today's word count. This is the most prominent element on the dashboard.
  */
-import { Palette, Shadows, UI, Typography } from "@/constants/theme";
+import { Shadows, UI, Typography } from "@/constants/theme";
 import { useTheme } from "@/context/ThemeContext";
 import { GamificationData } from "@/storage/gamificationStorage";
 import { Ionicons } from "@expo/vector-icons";

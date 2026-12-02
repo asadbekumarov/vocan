@@ -2,7 +2,7 @@ import { Palette, Shadows, UI, Typography } from "@/constants/theme";
 import { useLanguage } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
 import { getWords } from "@/storage/wordStorage";
-import { getGamificationData, logActivity, GamificationData } from "@/storage/gamificationStorage";
+import { logActivity, GamificationData } from "@/storage/gamificationStorage";
 import { Word } from "@/types/Word";
 import { MotiView } from "@/utils/moti-wrapper";
 import { Ionicons } from "@expo/vector-icons";
@@ -20,6 +20,8 @@ import StreakCard from "@/components/home/StreakCard";
 import StatBadge from "@/components/home/StatBadge";
 import QuickAction from "@/components/home/QuickAction";
 import { RecentWordItem } from "@/components/home/RecentWordItem";
+import AiDiagnosticsModal from "@/components/home/AiDiagnosticsModal";
+import AiSpeakingCoachModal from "@/components/home/AiSpeakingCoachModal";
 
 type Mode = "uz-en" | "en-uz" | "uz-ru" | "ru-uz" | "en-ru" | "ru-en";
 
@@ -69,7 +71,7 @@ function getFormattedDate(lang: string): string {
       lang === "uz" ? "uz-UZ" : lang === "ru" ? "ru-RU" : "en-US",
       options
     );
-  } catch (e) {
+  } catch {
     return date.toDateString();
   }
 }
@@ -82,6 +84,8 @@ export default function HomeScreen() {
   const [todayCount, setTodayCount] = useState(0);
   const [modeCounts, setModeCounts] = useState<Partial<Record<Mode, number>>>({});
   const [gamification, setGamification] = useState<GamificationData | null>(null);
+  const [isDiagnosticsVisible, setIsDiagnosticsVisible] = useState(false);
+  const [isSpeakingCoachVisible, setIsSpeakingCoachVisible] = useState(false);
 
   const loadData = useCallback(async () => {
     const data = await getWords();
@@ -114,76 +118,28 @@ export default function HomeScreen() {
   const dateStr = getFormattedDate(language);
   const activeCategories = Object.values(modeCounts).filter((v) => (v ?? 0) > 0).length;
 
-  const translations = {
-    uz: {
-      total: "Jami so'zlar",
-      today: "Bugun",
-      categories: "Tillar",
-      actions: "Tezkor amallar",
-      addWord: "So'z qo'shish",
-      addWordSub: "Yangi so'z yoki ibora",
-      practice: "Mashq qilish",
-      practiceSub: "Test & SRS orqali",
-      explore: "Lug'at",
-      exploreSub: "Barcha kartochkalar",
-      pairs: "Til juftliklari",
-      recent: "Oxirgi qo'shilganlar",
-      all: "Barchasi",
-      noWordsTitle: "Lug'atingiz hali bo'sh",
-      noWordsSub: "O'rganishni boshlash uchun ilk so'zingizni qo'shing",
-      addFirst: "Birinchi so'zni qo'shish",
-      dailyGoal: "KUNLIK MAQSAD",
-      streak: "kunlik streak",
-      words: "so'z",
-      maxStreak: "Rekord",
-    },
-    en: {
-      total: "Total Words",
-      today: "Today",
-      categories: "Languages",
-      actions: "Quick Actions",
-      addWord: "Add Word",
-      addWordSub: "New vocabulary",
-      practice: "Practice",
-      practiceSub: "Quiz & SRS review",
-      explore: "My Words",
-      exploreSub: "All vocabulary cards",
-      pairs: "Language Pairs",
-      recent: "Recently Added",
-      all: "View All",
-      noWordsTitle: "Your vocabulary is empty",
-      noWordsSub: "Add your very first word to kickstart your journey",
-      addFirst: "Add First Word",
-      dailyGoal: "DAILY GOAL",
-      streak: "day streak",
-      words: "words",
-      maxStreak: "Record",
-    },
-    ru: {
-      total: "Всего слов",
-      today: "Сегодня",
-      categories: "Языки",
-      actions: "Быстрые действия",
-      addWord: "Добавить слово",
-      addWordSub: "Новое слово или фраза",
-      practice: "Практика",
-      practiceSub: "Викторина и SRS",
-      explore: "Мои слова",
-      exploreSub: "Все карточки слов",
-      pairs: "Языковые пары",
-      recent: "Недавно добавленные",
-      all: "Все",
-      noWordsTitle: "Ваш словарь пуст",
-      noWordsSub: "Добавьте первое слово, чтобы начать обучение",
-      addFirst: "Добавить первое слово",
-      dailyGoal: "ДНЕВНАЯ ЦЕЛЬ",
-      streak: "дней подряд",
-      words: "слов",
-      maxStreak: "Рекорд",
-    },
+  const text = {
+    total: t("totalWords"),
+    today: t("todayWords"),
+    categories: t("languages"),
+    actions: t("quickActions"),
+    addWord: t("addWord"),
+    addWordSub: t("addWordSub"),
+    practice: t("practice"),
+    practiceSub: t("practiceSub"),
+    explore: t("myWords"),
+    exploreSub: t("exploreSub"),
+    pairs: t("languagePairs"),
+    recent: t("recentWords"),
+    all: t("selectAll"),
+    noWordsTitle: t("noWordsTitle"),
+    noWordsSub: t("noWordsSub"),
+    addFirst: t("addFirstWord"),
+    dailyGoal: t("dailyGoal"),
+    streak: t("streakDays"),
+    words: t("words"),
+    maxStreak: t("maxStreak"),
   };
-
-  const text = translations[language as keyof typeof translations] || translations.en;
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
@@ -265,22 +221,43 @@ export default function HomeScreen() {
           </View>
 
           <View style={styles.actionsGrid}>
-            <QuickAction
-              title={text.addWord}
-              subtitle={text.addWordSub}
-              icon="add"
-              color={Palette.emerald500}
-              bgColor={isDark ? "rgba(16, 185, 129, 0.15)" : Palette.emerald50}
-              onPress={() => router.push("/(tabs)/add-word")}
-            />
-            <QuickAction
-              title={text.practice}
-              subtitle={text.practiceSub}
-              icon="play"
-              color={theme.tint}
-              highlight
-              onPress={() => router.push("/(tabs)/quiz")}
-            />
+            <View style={styles.actionsRow}>
+              <QuickAction
+                title={text.addWord}
+                subtitle={text.addWordSub}
+                icon="add"
+                color={Palette.emerald500}
+                bgColor={isDark ? "rgba(16, 185, 129, 0.15)" : Palette.emerald50}
+                onPress={() => router.push("/(tabs)/add-word")}
+              />
+              <QuickAction
+                title={text.practice}
+                subtitle={text.practiceSub}
+                icon="play"
+                color={theme.tint}
+                highlight
+                onPress={() => router.push("/(tabs)/quiz")}
+              />
+            </View>
+
+            <View style={styles.actionsRow}>
+              <QuickAction
+                title="AI Diagnostika"
+                subtitle="Zaif nuqtalar auditi"
+                icon="fitness"
+                color={Palette.amber500}
+                bgColor={isDark ? "rgba(245, 158, 11, 0.15)" : Palette.amber50}
+                onPress={() => setIsDiagnosticsVisible(true)}
+              />
+              <QuickAction
+                title="AI Speaking"
+                subtitle="Jonli og'zaki suhbat"
+                icon="mic"
+                color={Palette.indigo500}
+                bgColor={isDark ? "rgba(99, 102, 241, 0.15)" : Palette.indigo50}
+                onPress={() => setIsSpeakingCoachVisible(true)}
+              />
+            </View>
           </View>
 
           {/* ── 5. LANGUAGE PAIRS STRIP ── */}
@@ -409,6 +386,17 @@ export default function HomeScreen() {
             </MotiView>
           )}
         </ScrollView>
+
+        <AiDiagnosticsModal
+          visible={isDiagnosticsVisible}
+          words={words}
+          onClose={() => setIsDiagnosticsVisible(false)}
+        />
+
+        <AiSpeakingCoachModal
+          visible={isSpeakingCoachVisible}
+          onClose={() => setIsSpeakingCoachVisible(false)}
+        />
       </View>
     </View>
   );
@@ -470,6 +458,10 @@ const styles = StyleSheet.create({
   actionsGrid: {
     gap: 12,
     marginBottom: 24,
+  },
+  actionsRow: {
+    flexDirection: "row",
+    gap: 12,
   },
   sectionHeader: {
     flexDirection: "row",

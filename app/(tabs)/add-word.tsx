@@ -1,4 +1,4 @@
-import { Palette, Shadows, UI, Typography, ComponentTokens } from "@/constants/theme";
+import { Palette, Shadows, UI, Typography } from "@/constants/theme";
 import { useLanguage } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
 import {
@@ -12,14 +12,16 @@ import { Ionicons } from "@expo/vector-icons";
 import { manipulateAsync, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { parseExtractedText, recognizeTextFromImage } from "@/utils/ocrService";
+import { analyzeImageWithGemini } from "@/services/geminiService";
 import { useLocalSearchParams, router } from "expo-router";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import {
   Platform,
   ActivityIndicator,
   Alert,
   FlatList,
   Keyboard,
+  KeyboardAvoidingView,
   Modal,
   ScrollView,
   StyleSheet,
@@ -28,7 +30,6 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-  useWindowDimensions,
 } from "react-native";
 import Toast from "react-native-toast-message";
 
@@ -61,7 +62,6 @@ interface ScannedWord {
 }
 
 export default function AddWordScreen() {
-  const { width } = useWindowDimensions();
   const params = useLocalSearchParams();
   const { t } = useLanguage();
   const { theme, isDark } = useTheme();
@@ -79,6 +79,7 @@ export default function AddWordScreen() {
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [isManualInputVisible, setIsManualInputVisible] = useState(false);
   const [manualTextInput, setManualTextInput] = useState("");
+  const [aiQuestionAnalysis, setAiQuestionAnalysis] = useState<string | null>(null);
 
   // Edit state for scanned words
   const [editingScannedWordId, setEditingScannedWordId] = useState<string | null>(null);
@@ -171,21 +172,47 @@ export default function AddWordScreen() {
   const processImageWithVisionAPI = async (base64Image: string) => {
     try {
       setLoadingImage(true);
-      setOcrProgressText("Rasm tahlil qilinmoqda...");
+      setOcrProgressText("Gemini AI rasm va savollarni tahlil qilmoqda...");
 
+      // 1. Try Gemini Vision first (Advanced AI OCR + Question Analysis)
+      try {
+        const aiResult = await analyzeImageWithGemini(base64Image, mode, (progress) => {
+          setOcrProgressText(progress);
+        });
+
+        if (aiResult.words && aiResult.words.length > 0) {
+          setScannedWords(aiResult.words);
+          setAiQuestionAnalysis(aiResult.questionAnalysis || null);
+          setIsModalVisible(true);
+          Toast.show({
+            type: "success",
+            text1: aiResult.isQuizProblem
+              ? "Savol AI tomonidan tahlil qilindi"
+              : (t("textReadSuccess") || "Matn muvaffaqiyatli o'qildi"),
+            text2: `${aiResult.words.length} ${t("wordsExtracted") || "ta so'z ajratib olindi"}`,
+          });
+          return;
+        }
+      } catch (geminiErr) {
+        console.warn("Gemini vision fallback to standard OCR:", geminiErr);
+      }
+
+      // 2. Fallback to standard OCR if Gemini did not find words
+      setOcrProgressText("An'anaviy OCR orqali o'qilmoqda...");
       const extractedText = await recognizeTextFromImage(base64Image, (progress) => {
         setOcrProgressText(progress);
       });
 
       const extractedWords = parseExtractedText(extractedText);
+      setAiQuestionAnalysis(null);
 
       if (extractedWords.length > 0) {
         setScannedWords(extractedWords);
         setIsModalVisible(true);
         Toast.show({
           type: "success",
-          text1: "Matn muvaffaqiyatli o'qildi",
-          text2: `${extractedWords.length} ta so'z ajratib olindi`,
+          text1: t("textReadSuccess") || "Matn muvaffaqiyatli o'qildi",
+          text2: `${extractedWords.length} ${t("wordsExtracted") || "ta so'z ajratib olindi"}`,
         });
       } else if (extractedText && extractedText.trim().length > 0) {
         // Fallback: If raw text was found but no structure detected, load it into manual editor
@@ -193,24 +220,24 @@ export default function AddWordScreen() {
         setIsManualInputVisible(true);
         Toast.show({
           type: "info",
-          text1: "Matn o'qildi",
-          text2: "Formatlash uchun matnni ko'rib chiqing va tasdiqlang",
+          text1: t("textReadSuccess") || "Matn o'qildi",
+          text2: t("textReadInfo") || "Formatlash uchun matnni ko'rib chiqing va tasdiqlang",
         });
       } else {
         Alert.alert(
-          "So'zlar topilmadi",
-          "Rasmdan aniq matn o'qib bo'lmadi. Iltimos, aniqroq yoki yorug'roq rasm tanlang."
+          t("noWordsFound") || "So'zlar topilmadi",
+          t("noWordsFoundDesc") || "Rasmdan aniq matn o'qib bo'lmadi. Iltimos, aniqroq yoki yorug'roq rasm tanlang."
         );
       }
     } catch (error: any) {
       console.error("OCR Error:", error);
       Alert.alert(
-        "Tahlilda xatolik yuz berdi",
+        t("scanErrorTitle") || "Tahlilda xatolik yuz berdi",
         (error?.message || "Rasmni o'qishda xatolik yuz berdi.") +
-          "\n\nMatnni o'zingiz qo'lda nusxalab qo'yishni xohlaysizmi?",
+          `\n\n${t("scanErrorAskManual") || "Matnni o'zingiz qo'lda nusxalab qo'yishni xohlaysizmi?"}`,
         [
-          { text: "Bekor qilish", style: "cancel" },
-          { text: "Matn kiritish", onPress: () => setIsManualInputVisible(true) },
+          { text: t("cancel") || "Bekor qilish", style: "cancel" },
+          { text: t("enterManualText") || "Matn kiritish", onPress: () => setIsManualInputVisible(true) },
         ]
       );
     } finally {
@@ -224,7 +251,7 @@ export default function AddWordScreen() {
       if (Platform.OS !== "web") {
         const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
         if (!permissionResult.granted) {
-          Alert.alert("Ruxsat kerak", "Galereyaga kirish uchun ruxsat berishingiz zarur.");
+          Alert.alert(t("permissionRequired") || "Ruxsat kerak", t("galleryPermission") || "Galereyaga kirish uchun ruxsat berishingiz zarur.");
           return;
         }
       }
@@ -270,7 +297,7 @@ export default function AddWordScreen() {
       if (Platform.OS !== "web") {
         const permissionResult = await ImagePicker.requestCameraPermissionsAsync();
         if (!permissionResult.granted) {
-          Alert.alert("Ruxsat kerak", "Kameradan foydalanish uchun ruxsat zarur.");
+          Alert.alert(t("permissionRequired") || "Ruxsat kerak", t("cameraPermission") || "Kameradan foydalanish uchun ruxsat zarur.");
           return;
         }
       }
@@ -393,7 +420,7 @@ export default function AddWordScreen() {
   const saveSelectedWords = async () => {
     const selectedWordsToSave = scannedWords.filter((w) => w.selected);
     if (selectedWordsToSave.length === 0) {
-      Alert.alert(t("error") || "Xatolik", "Saqlash uchun kamida bitta so'z tanlang.");
+      Alert.alert(t("error") || "Xatolik", t("selectAtLeastOneWord") || "Saqlash uchun kamida bitta so'z tanlang.");
       return;
     }
 
@@ -451,7 +478,10 @@ export default function AddWordScreen() {
   const currentColor = currentModeData.color;
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={[styles.container, { backgroundColor: theme.background }]}
+    >
       <View style={styles.contentWrapper}>
         <ScrollView
           showsVerticalScrollIndicator={false}
@@ -577,7 +607,7 @@ export default function AddWordScreen() {
                 isDark ? Shadows.dark.xs : Shadows.light.xs,
               ]}
             >
-              <View style={styles.scanBannerLeft}>
+              <View style={styles.scanBannerHeader}>
                 <View
                   style={[
                     styles.scanIconBox,
@@ -587,20 +617,35 @@ export default function AddWordScreen() {
                   <Ionicons name="scan-outline" size={22} color={theme.tint} />
                 </View>
                 <View style={styles.scanBannerText}>
-                  <Text style={[styles.scanBannerTitle, { color: theme.text }]}>
-                    Rasmdan skanerlash (OCR)
-                  </Text>
+                  <View style={styles.scanTitleRow}>
+                    <Text style={[styles.scanBannerTitle, { color: theme.text }]}>
+                      {t("scanBannerTitle") || "Rasmdan skanerlash (OCR)"}
+                    </Text>
+                    <View
+                      style={[
+                        styles.scanAiBadge,
+                        { backgroundColor: isDark ? "rgba(99,102,241,0.18)" : Palette.indigo50 },
+                      ]}
+                    >
+                      <Text style={[styles.scanAiBadgeText, { color: theme.tint }]}>AI</Text>
+                    </View>
+                  </View>
                   <Text style={[styles.scanBannerSub, { color: theme.textSecondary }]}>
-                    Kitob yoki daftardan so'zlarni avtomatik o'qing
+                    {t("scanBannerSub") || "Kitob yoki daftardan so'zlarni avtomatik o'qing"}
                   </Text>
                 </View>
               </View>
 
               {loadingImage ? (
-                <View style={styles.scanLoading}>
+                <View
+                  style={[
+                    styles.scanLoading,
+                    { backgroundColor: isDark ? "rgba(99,102,241,0.1)" : Palette.indigo50 },
+                  ]}
+                >
                   <ActivityIndicator size="small" color={theme.tint} />
                   <Text style={[styles.scanLoadingText, { color: theme.tint }]}>
-                    {ocrProgressText || "Tahlil qilinmoqda..."}
+                    {ocrProgressText || t("analyzingImage") || "Tahlil qilinmoqda..."}
                   </Text>
                 </View>
               ) : (
@@ -608,37 +653,52 @@ export default function AddWordScreen() {
                   <TouchableOpacity
                     style={[
                       styles.scanPillBtn,
-                      { backgroundColor: isDark ? "rgba(99,102,241,0.12)" : Palette.indigo50 },
+                      {
+                        backgroundColor: isDark ? "rgba(99,102,241,0.12)" : Palette.indigo50,
+                        borderColor: isDark ? "rgba(99,102,241,0.25)" : Palette.indigo100,
+                      },
                     ]}
                     onPress={handleTakePhoto}
-                    activeOpacity={0.8}
+                    activeOpacity={0.75}
                   >
-                    <Ionicons name="camera" size={16} color={theme.tint} />
-                    <Text style={[styles.scanPillText, { color: theme.tint }]}>Kamera</Text>
+                    <Ionicons name="camera-outline" size={17} color={theme.tint} />
+                    <Text numberOfLines={1} style={[styles.scanPillText, { color: theme.tint }]}>
+                      {t("camera") || "Kamera"}
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={[
                       styles.scanPillBtn,
-                      { backgroundColor: isDark ? "rgba(16,185,129,0.12)" : Palette.emerald50 },
+                      {
+                        backgroundColor: isDark ? "rgba(16,185,129,0.12)" : Palette.emerald50,
+                        borderColor: isDark ? "rgba(16,185,129,0.25)" : Palette.emerald100,
+                      },
                     ]}
                     onPress={handlePickImage}
-                    activeOpacity={0.8}
+                    activeOpacity={0.75}
                   >
-                    <Ionicons name="images" size={16} color={Palette.emerald500} />
-                    <Text style={[styles.scanPillText, { color: Palette.emerald500 }]}>Galereya</Text>
+                    <Ionicons name="images-outline" size={17} color={Palette.emerald500} />
+                    <Text numberOfLines={1} style={[styles.scanPillText, { color: Palette.emerald500 }]}>
+                      {t("gallery") || "Galereya"}
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={[
                       styles.scanPillBtn,
-                      { backgroundColor: isDark ? "rgba(245,158,11,0.12)" : Palette.amber50 },
+                      {
+                        backgroundColor: isDark ? "rgba(245,158,11,0.12)" : Palette.amber50,
+                        borderColor: isDark ? "rgba(245,158,11,0.25)" : Palette.amber100,
+                      },
                     ]}
                     onPress={() => setIsManualInputVisible(true)}
-                    activeOpacity={0.8}
+                    activeOpacity={0.75}
                   >
-                    <Ionicons name="document-text" size={16} color={Palette.amber500} />
-                    <Text style={[styles.scanPillText, { color: Palette.amber500 }]}>Matn</Text>
+                    <Ionicons name="document-text-outline" size={17} color={Palette.amber500} />
+                    <Text numberOfLines={1} style={[styles.scanPillText, { color: Palette.amber500 }]}>
+                      {t("manualText") || "Matn"}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               )}
@@ -701,7 +761,7 @@ export default function AddWordScreen() {
                   )}
                 </View>
                 {errors.uz && (
-                  <Text style={styles.errorText}>O'zbekcha so'z kiritilishi shart</Text>
+                  <Text style={styles.errorText}>{"O'zbekcha so'z kiritilishi shart"}</Text>
                 )}
               </MotiView>
             )}
@@ -760,7 +820,7 @@ export default function AddWordScreen() {
                   )}
                 </View>
                 {errors.en && (
-                  <Text style={styles.errorText}>Inglizcha so'z kiritilishi shart</Text>
+                  <Text style={styles.errorText}>{"Inglizcha so'z kiritilishi shart"}</Text>
                 )}
               </MotiView>
             )}
@@ -819,7 +879,7 @@ export default function AddWordScreen() {
                   )}
                 </View>
                 {errors.ru && (
-                  <Text style={styles.errorText}>Ruscha so'z kiritilishi shart</Text>
+                  <Text style={styles.errorText}>{"Ruscha so'z kiritilishi shart"}</Text>
                 )}
               </MotiView>
             )}
@@ -893,10 +953,10 @@ export default function AddWordScreen() {
                 <View style={[styles.modalHeader, { borderBottomColor: theme.divider }]}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.modalTitle, { color: theme.text }]}>
-                      Topilgan so'zlar
+                      {"Topilgan so'zlar"}
                     </Text>
                     <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
-                      {scannedWords.filter((w) => w.selected).length} / {scannedWords.length} ta so'z tanlandi
+                      {scannedWords.filter((w) => w.selected).length} / {scannedWords.length}{" ta so'z tanlandi"}
                     </Text>
                   </View>
 
@@ -935,6 +995,28 @@ export default function AddWordScreen() {
                     </TouchableOpacity>
                   </View>
                 </View>
+
+                {aiQuestionAnalysis && (
+                  <View
+                    style={[
+                      styles.aiAnalysisBanner,
+                      {
+                        backgroundColor: isDark ? "rgba(99,102,241,0.12)" : Palette.indigo50,
+                        borderColor: isDark ? "rgba(99,102,241,0.3)" : Palette.indigo100,
+                      },
+                    ]}
+                  >
+                    <View style={styles.aiAnalysisHeader}>
+                      <Ionicons name="sparkles" size={18} color={theme.tint} />
+                      <Text style={[styles.aiAnalysisTitle, { color: theme.tint }]}>
+                        Gemini AI — Savol Tahlili & Yechimi
+                      </Text>
+                    </View>
+                    <Text style={[styles.aiAnalysisText, { color: theme.text }]}>
+                      {aiQuestionAnalysis}
+                    </Text>
+                  </View>
+                )}
 
                 <FlatList
                   data={scannedWords}
@@ -988,7 +1070,7 @@ export default function AddWordScreen() {
                               style={[styles.modalBtn, { backgroundColor: Palette.rose500 }]}
                               onPress={() => setEditingScannedWordId(null)}
                             >
-                              <Text style={styles.modalBtnText}>Bekor qilish</Text>
+                              <Text style={styles.modalBtnText}>{t("cancel") || "Bekor qilish"}</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
                               style={[
@@ -997,7 +1079,7 @@ export default function AddWordScreen() {
                               ]}
                               onPress={saveEditedScannedWord}
                             >
-                              <Text style={styles.modalBtnText}>Saqlash</Text>
+                              <Text style={styles.modalBtnText}>{t("save") || "Saqlash"}</Text>
                             </TouchableOpacity>
                           </View>
                         </View>
@@ -1092,7 +1174,7 @@ export default function AddWordScreen() {
                   >
                     <Ionicons name="cloud-upload" size={20} color="#fff" />
                     <Text style={styles.saveButtonText}>
-                      Lug'atga qo'shish ({scannedWords.filter((w) => w.selected).length})
+                      {t("saveToVocabulary") || "Lug'atga qo'shish"} ({scannedWords.filter((w) => w.selected).length})
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1138,10 +1220,10 @@ export default function AddWordScreen() {
                 <View style={[styles.modalHeader, { borderBottomColor: theme.divider }]}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.modalTitle, { color: theme.text }]}>
-                      Matn orqali qo'shish
+                      {t("manualInputTitle") || "Matnni qo'lda kiritish"}
                     </Text>
                     <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
-                      So'zlar ro'yxatini yozing yoki nusxalab joylashtiring
+                      {t("manualInputSub") || "Lug'at matnini bu yerga yozing yoki nusxalab qo'ying"}
                     </Text>
                   </View>
 
@@ -1175,7 +1257,7 @@ export default function AddWordScreen() {
                     multiline
                     value={manualTextInput}
                     onChangeText={setManualTextInput}
-                    placeholder={"Format namunalari:\napple - olma\nbook - kitob\nschool : maktab\ncomputer kompyuter"}
+                    placeholder={t("manualInputPlaceholder") || "Masalan:\napple - olma\nbook - kitob"}
                     placeholderTextColor={theme.muted}
                   />
                 </View>
@@ -1195,7 +1277,7 @@ export default function AddWordScreen() {
                     activeOpacity={0.85}
                   >
                     <Ionicons name="sparkles" size={20} color="#fff" />
-                    <Text style={styles.saveButtonText}>So'zlarni ajratib olish</Text>
+                    <Text style={styles.saveButtonText}>{t("extractWordsBtn") || "So'zlarni ajratib olish"}</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -1203,7 +1285,7 @@ export default function AddWordScreen() {
           </Modal>
         </ScrollView>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -1220,7 +1302,7 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: UI.padding,
     paddingTop: Platform.OS === "web" ? 36 : 56,
-    paddingBottom: Platform.OS === "web" ? 110 : 36,
+    paddingBottom: Platform.OS === "web" ? 130 : 120,
   },
 
   // Header
@@ -1313,18 +1395,15 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   scanBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: 14,
+    padding: 16,
     borderRadius: UI.borderRadius.large,
     borderWidth: 1,
+    gap: 14,
   },
-  scanBannerLeft: {
+  scanBannerHeader: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    flex: 1,
   },
   scanIconBox: {
     width: 44,
@@ -1335,20 +1414,42 @@ const styles = StyleSheet.create({
   },
   scanBannerText: {
     flex: 1,
-    gap: 2,
+    gap: 3,
+  },
+  scanTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
   },
   scanBannerTitle: {
     ...Typography.labelLarge,
     fontWeight: "700",
+    flexShrink: 1,
+  },
+  scanAiBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: UI.borderRadius.pill,
+  },
+  scanAiBadgeText: {
+    ...Typography.caption,
+    fontWeight: "800",
+    fontSize: 10,
+    letterSpacing: 0.5,
   },
   scanBannerSub: {
     ...Typography.caption,
+    lineHeight: 16,
   },
   scanLoading: {
-    paddingHorizontal: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: UI.borderRadius.medium,
     alignItems: "center",
+    justifyContent: "center",
     flexDirection: "row",
-    gap: 8,
+    gap: 10,
   },
   scanLoadingText: {
     ...Typography.caption,
@@ -1356,20 +1457,24 @@ const styles = StyleSheet.create({
   },
   scanButtonsGroup: {
     flexDirection: "row",
-    gap: 6,
-    marginLeft: 8,
+    gap: 8,
+    width: "100%",
   },
   scanPillBtn: {
+    flex: 1,
+    height: 42,
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: UI.borderRadius.pill,
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 4,
+    borderRadius: UI.borderRadius.medium,
+    borderWidth: 1,
   },
   scanPillText: {
     ...Typography.labelSmall,
     fontWeight: "700",
+    fontSize: 12,
   },
 
   // Input Fields
@@ -1479,6 +1584,27 @@ const styles = StyleSheet.create({
   modalListContent: {
     padding: 16,
     gap: 12,
+  },
+  aiAnalysisBanner: {
+    margin: 16,
+    marginBottom: 4,
+    padding: 14,
+    borderRadius: UI.borderRadius.medium,
+    borderWidth: 1,
+    gap: 8,
+  },
+  aiAnalysisHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  aiAnalysisTitle: {
+    ...Typography.labelMedium,
+    fontWeight: "800",
+  },
+  aiAnalysisText: {
+    ...Typography.bodySmall,
+    lineHeight: 20,
   },
   scannedWordCard: {
     padding: 14,

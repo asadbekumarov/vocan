@@ -56,9 +56,9 @@ export default function AboutApp() {
     icon: keyof typeof Ionicons.glyphMap;
     color: string;
   }[] = [
-    { id: "light", name: "Light (Yorug')", icon: "sunny", color: Palette.amber500 },
-    { id: "dark", name: "Dark (Qorong'i)", icon: "moon", color: Palette.indigo400 },
-    { id: "system", name: "System (Tizimga mos)", icon: "phone-portrait", color: Palette.slate500 },
+    { id: "light", name: t("themeLight") || "Yorug' (Light)", icon: "sunny", color: Palette.amber500 },
+    { id: "dark", name: t("themeDark") || "Qorong'i (Dark)", icon: "moon", color: Palette.indigo400 },
+    { id: "system", name: t("themeSystem") || "Tizimga mos (System)", icon: "phone-portrait", color: Palette.slate500 },
   ];
 
   const handleLanguageSelect = async (langCode: Language) => {
@@ -170,7 +170,7 @@ export default function AboutApp() {
               </View>
               <Text style={[styles.brandName, { color: theme.text }]}>VocabApp</Text>
               <Text style={[styles.brandTagline, { color: theme.textSecondary }]}>
-                Aqlli so'z boyligi va til o'rganish platformasi
+                {"Aqlli so'z boyligi va til o'rganish platformasi"}
               </Text>
               <View
                 style={[
@@ -189,7 +189,7 @@ export default function AboutApp() {
           {/* ── 2. LEARNING METRICS (4 TILES) ── */}
           <View style={styles.sectionWrapper}>
             <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
-              O'rganish statistikasi
+              {"O'rganish statistikasi"}
             </Text>
 
             <View style={styles.metricsGrid}>
@@ -209,7 +209,7 @@ export default function AboutApp() {
                   <Ionicons name="book" size={20} color={theme.tint} />
                 </View>
                 <Text style={[styles.metricValue, { color: theme.text }]}>{words.length}</Text>
-                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>Jami so'zlar</Text>
+                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>{t("metricTotal") || "Jami so'zlar"}</Text>
               </View>
 
               <View
@@ -230,7 +230,7 @@ export default function AboutApp() {
                 <Text style={[styles.metricValue, { color: theme.text }]}>
                   {gamification?.currentStreak || 0}
                 </Text>
-                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>🔥 Streak</Text>
+                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>🔥 {t("metricStreak") || "Streak"}</Text>
               </View>
 
               <View
@@ -251,7 +251,7 @@ export default function AboutApp() {
                 <Text style={[styles.metricValue, { color: theme.text }]}>
                   {gamification?.maxStreak || 0}
                 </Text>
-                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>Rekord</Text>
+                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>{t("metricRecord") || "Rekord"}</Text>
               </View>
 
               <View
@@ -270,7 +270,7 @@ export default function AboutApp() {
                   <Ionicons name="sync" size={20} color={theme.tint} />
                 </View>
                 <Text style={[styles.metricValue, { color: theme.text }]}>{dueWordsCount}</Text>
-                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>Takrorlash</Text>
+                <Text style={[styles.metricLabel, { color: theme.textTertiary }]}>{t("metricReview") || "Takrorlash"}</Text>
               </View>
             </View>
           </View>
@@ -293,7 +293,7 @@ export default function AboutApp() {
                 iconColor="#3B82F6"
                 iconBg={isDark ? "rgba(59,130,246,0.12)" : "#EFF6FF"}
                 title={t("language") || "Ilova tili"}
-                subtitle="Interfeys tili"
+                subtitle={t("interfaceLang") || "Interfeys tili"}
                 value={`${currentLang.flag} ${currentLang.name}`}
                 onPress={() => setLangModalVisible(true)}
               />
@@ -302,8 +302,8 @@ export default function AboutApp() {
                 icon={currentTheme.icon}
                 iconColor={Palette.amber500}
                 iconBg={isDark ? "rgba(245,158,11,0.12)" : Palette.amber50}
-                title={t("darkMode") || "Tashqi ko'rinish"}
-                subtitle="Light / Dark rejim"
+                title={t("appearance") || "Tashqi ko'rinish"}
+                subtitle="Light / Dark"
                 value={currentTheme.name.split(" ")[0]}
                 onPress={() => setThemeModalVisible(true)}
               />
@@ -312,15 +312,15 @@ export default function AboutApp() {
                 icon="flame-outline"
                 iconColor={theme.streak}
                 iconBg={isDark ? "rgba(249,115,22,0.12)" : "#FFF7ED"}
-                title="Kunlik maqsad"
-                subtitle="Har kuni kiritiladigan yangi so'zlar"
-                value={`${gamification?.dailyGoal || 5} ta so'z`}
+                title={t("dailyGoal") || "Kunlik maqsad"}
+                subtitle={t("dailyGoalDesc") || "Har kuni kiritiladigan yangi so'zlar"}
+                value={`${gamification?.dailyGoal || 5} ${t("words") || "so'z"}`}
                 isLast
                 onPress={() => {
                   Toast.show({
                     type: "info",
-                    text1: "Kunlik maqsad",
-                    text2: `Kunlik maqsadingiz: ${gamification?.dailyGoal || 5} ta so'z`,
+                    text1: t("dailyGoal") || "Kunlik maqsad",
+                    text2: `${t("dailyGoal") || "Kunlik maqsad"}: ${gamification?.dailyGoal || 5} ${t("words") || "so'z"}`,
                   });
                 }}
               />
@@ -344,11 +344,11 @@ export default function AboutApp() {
                 icon="information-circle-outline"
                 iconColor={theme.tint}
                 iconBg={isDark ? "rgba(99,102,241,0.12)" : Palette.indigo50}
-                title="VocabApp vazifasi"
-                subtitle={t("description") || "So'zlarni samarali yod olish"}
+                title={t("appMission") || "VocabApp vazifasi"}
+                subtitle={t("appMissionDesc") || "So'zlarni samarali yod olish"}
                 onPress={() => {
                   Alert.alert(
-                    "VocabApp haqida",
+                    t("about") || "VocabApp haqida",
                     t("description") ||
                       "VocabApp — so'z boyligini kengaytirish, SRS (Spaced Repetition) orqali takrorlash va testlar orqali mustahkamlash ilovasi.",
                   );

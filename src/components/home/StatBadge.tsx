@@ -4,7 +4,7 @@
  * Designed for horizontal row layout — uniform height, variable width.
  * Entrance animation: staggered fade + slide up.
  */
-import { Palette, Shadows, UI, Typography } from "@/constants/theme";
+import { Shadows, UI } from "@/constants/theme";
 import { useTheme } from "@/context/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
 import { MotiView } from "@/utils/moti-wrapper";

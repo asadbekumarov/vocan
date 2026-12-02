@@ -1,5 +1,5 @@
 import QuizOption from "@/components/QuizOption";
-import { Palette, Shadows, UI, Typography, ComponentTokens } from "@/constants/theme";
+import { Palette, Shadows, UI, Typography } from "@/constants/theme";
 import { useLanguage } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
 import { getWords, updateWord } from "@/storage/wordStorage";
@@ -18,6 +18,7 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Platform,
+  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -25,7 +26,8 @@ import {
   TouchableOpacity,
   View
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { generateAiQuizQuestions, evaluateAnswerWithAi } from "@/services/geminiService";
+import * as Speech from "expo-speech";
 import Toast from "react-native-toast-message";
 
 const QUIZ_MODES: { id: QuizMode; from: string; to: string; color: string }[] = [
@@ -37,8 +39,8 @@ const QUIZ_MODES: { id: QuizMode; from: string; to: string; color: string }[] = 
   { id: "ru-en", from: "RU", to: "EN", color: '#14B8A6' },
 ];
 
-// Ovoz bilan javob berish funksiyasi (vaqtincha to'xtatildi, keyinroq davom ettiriladi)
-const ENABLE_SPEECH_RECOGNITION = false;
+// Ovoz bilan javob berish funksiyasi (AI va Web Speech integratsiyasi bilan yoqildi)
+const ENABLE_SPEECH_RECOGNITION = true;
 
 export default function QuizScreen() {
   const { t } = useLanguage();
@@ -46,7 +48,6 @@ export default function QuizScreen() {
   const [mode, setMode] = useState<QuizMode>("uz-en");
   const [words, setWords] = useState<Word[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const insets = useSafeAreaInsets();
   const tabBarHeight = useBottomTabBarHeight();
   const bottomPad = Math.max(40, tabBarHeight);
 
@@ -60,8 +61,11 @@ export default function QuizScreen() {
   const [startTime, setStartTime] = useState<number>(0);
   const [totalTime, setTotalTime] = useState<number>(0);
   const [isListening, setIsListening] = useState(false);
+  const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [aiProgressText, setAiProgressText] = useState("");
 
   const timerRef = useRef<any>(null);
+  const webRecognitionRef = useRef<any>(null);
 
   useSpeechRecEventSafe("start", () => {
     if (ENABLE_SPEECH_RECOGNITION) setIsListening(true);
@@ -81,30 +85,93 @@ export default function QuizScreen() {
     }
   });
 
+  const speakQuestion = (text: string, langCode: string) => {
+    const langMap: Record<string, string> = {
+      en: "en-US",
+      uz: "uz-UZ",
+      ru: "ru-RU",
+    };
+    Speech.speak(text, {
+      language: langMap[langCode] || "en-US",
+      pitch: 1.0,
+      rate: 0.9,
+    });
+  };
+
   const startListening = async () => {
     if (!ENABLE_SPEECH_RECOGNITION) return;
+
+    setUserInput("");
+    const [, to] = mode.split("-");
+    const langMap: Record<string, string> = {
+      en: "en-US",
+      uz: "uz-UZ",
+      ru: "ru-RU",
+    };
+
+    // Web Speech API support
+    if (Platform.OS === "web") {
+      const SpeechRecognition =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+      if (!SpeechRecognition) {
+        Toast.show({
+          type: "info",
+          text1: "Ovozli rejim",
+          text2: "Brauzeringiz Web Speech API ni qo'llab-quvvatlamaydi (Chrome/Edge tavsiya etiladi)",
+        });
+        return;
+      }
+
+      try {
+        if (webRecognitionRef.current) {
+          try { webRecognitionRef.current.abort(); } catch {}
+        }
+        const recognition = new SpeechRecognition();
+        webRecognitionRef.current = recognition;
+        recognition.lang = langMap[to] || "en-US";
+        recognition.interimResults = true;
+        recognition.continuous = false;
+
+        recognition.onstart = () => setIsListening(true);
+        recognition.onresult = (event: any) => {
+          if (event.results && event.results.length > 0) {
+            const transcript = event.results[0][0]?.transcript || "";
+            setUserInput(transcript);
+          }
+        };
+        recognition.onerror = (e: any) => {
+          console.warn("Web speech error:", e);
+          setIsListening(false);
+        };
+        recognition.onend = () => {
+          setIsListening(false);
+        };
+        recognition.start();
+        return;
+      } catch (err) {
+        console.error("Web speech recognition error:", err);
+        setIsListening(false);
+        return;
+      }
+    }
+
+    // Native mobile support
     if (isExpoGo) {
       Toast.show({
         type: "error",
-        text1: t("error") || "Error",
-        text2: "Speech recognition is not supported in Expo Go",
+        text1: t("error") || "Xatolik",
+        text2: t("speechNotSupported") || "Ovozli rejim Expo Go'da ishlamaydi (Development Build kerak)",
       });
       return;
     }
+
     try {
       const permissions = await SpeechRecModule?.requestPermissionsAsync();
       if (!permissions?.granted) {
         console.warn("Speech recognition permissions not granted");
         return;
       }
-
-      setUserInput("");
-      const [, to] = mode.split("-");
-      const langMap: Record<string, string> = {
-        en: "en-US",
-        uz: "uz-UZ",
-        ru: "ru-RU",
-      };
 
       await SpeechRecModule?.start({
         lang: langMap[to] || "en-US",
@@ -117,6 +184,13 @@ export default function QuizScreen() {
 
   const stopListening = async () => {
     if (!ENABLE_SPEECH_RECOGNITION) return;
+    if (Platform.OS === "web" && webRecognitionRef.current) {
+      try {
+        webRecognitionRef.current.stop();
+      } catch {}
+      setIsListening(false);
+      return;
+    }
     try {
       await SpeechRecModule?.stop();
     } catch (e) {
@@ -124,7 +198,7 @@ export default function QuizScreen() {
     }
   };
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     if (isConfirmed) return;
     const currentQuiz = sessionQuestions[currentIndex];
     const isInputType =
@@ -134,40 +208,82 @@ export default function QuizScreen() {
     if (!isInputType && !selectedOption) return;
     if (isInputType && !userInput.trim()) return;
 
-    if (ENABLE_SPEECH_RECOGNITION && currentQuiz.type === "speech" && isListening) {
+    if (ENABLE_SPEECH_RECOGNITION && isListening) {
       stopListening();
     }
 
-    const isCorrect = isInputType
-      ? userInput.trim().toLowerCase() === currentQuiz.correctAnswer.trim().toLowerCase()
-      : selectedOption === currentQuiz.correctAnswer;
+    let isCorrect = false;
+    let aiEvaluationFeedback = "";
 
-    const quality = isCorrect ? (isInputType ? 4 : 5) : 0; 
-    const updatedSrsFields = calculateSRS(currentQuiz.word, quality);
-    const updatedWord = { ...currentQuiz.word, ...updatedSrsFields };
-    updateWord(updatedWord).catch(console.error);
+    if (isInputType) {
+      const cleanUser = userInput.trim().toLowerCase();
+      const cleanExpected = currentQuiz.correctAnswer.trim().toLowerCase();
+
+      if (cleanUser === cleanExpected) {
+        isCorrect = true;
+      } else {
+        // Evaluate with Gemini AI
+        try {
+          const evalResult = await evaluateAnswerWithAi(
+            currentQuiz.question,
+            currentQuiz.correctAnswer,
+            userInput
+          );
+          isCorrect = evalResult.isCorrect;
+          aiEvaluationFeedback = evalResult.feedback;
+        } catch {
+          isCorrect = false;
+        }
+      }
+    } else {
+      isCorrect = selectedOption === currentQuiz.correctAnswer;
+    }
+
+    if (currentQuiz.word) {
+      const quality = isCorrect ? (isInputType ? 4 : 5) : 0; 
+      const updatedSrsFields = calculateSRS(currentQuiz.word, quality);
+      const updatedWord = { ...currentQuiz.word, ...updatedSrsFields };
+      updateWord(updatedWord).catch(console.error);
+    }
 
     if (isCorrect) {
       setScore((s) => s + 1);
       Toast.show({
         type: "success",
-        text1: t("correct"),
-        text2: t("greatJob"),
+        text1: t("correct") || "To'g'ri!",
+        text2: aiEvaluationFeedback || (t("greatJob") || "Ajoyib ish!"),
       });
     } else {
       Toast.show({
         type: "error",
-        text1: t("incorrect"),
-        text2: `${t("correctIs")} ${currentQuiz.correctAnswer}`,
+        text1: t("incorrect") || "Noto'g'ri",
+        text2: aiEvaluationFeedback || `${t("correctIs")} ${currentQuiz.correctAnswer}`,
       });
     }
     setIsConfirmed(true);
 
-    // Auto-advance after 2 seconds to give user time to see result
+    // Speak the answer aloud for audio reinforcement
+    try {
+      const [, targetTo] = mode.split("-");
+      const langMap: Record<string, string> = {
+        en: "en-US",
+        uz: "uz-UZ",
+        ru: "ru-RU",
+      };
+      Speech.speak(currentQuiz.correctAnswer, {
+        language: langMap[targetTo] || "en-US",
+        pitch: 1.0,
+        rate: 0.9,
+      });
+    } catch (e) {
+      console.warn("Speech playback error:", e);
+    }
+
+    // Auto-advance after 2.5 seconds to give user time to see result and explanation
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       handleNext();
-    }, 2000);
+    }, 2500);
   };
 
   const startQuiz = useCallback((allWords: Word[], currentMode: QuizMode) => {
@@ -186,10 +302,7 @@ export default function QuizScreen() {
 
       const shuffledQuestions = [...dueWords, ...nonDueWords];
       
-      const allowedTypes = ["multiple", "input"];
-      if (ENABLE_SPEECH_RECOGNITION && !isExpoGo) {
-        allowedTypes.push("speech");
-      }
+      const allowedTypes = ["multiple", "input", "speech"];
 
       const questions = shuffledQuestions.map((w) =>
         generateQuiz(modeWords, currentMode, w, allowedTypes),
@@ -231,6 +344,49 @@ export default function QuizScreen() {
   const changeMode = (newMode: QuizMode) => {
     setMode(newMode);
     startQuiz(words, newMode);
+  };
+
+  const handleGenerateAiQuiz = async () => {
+    try {
+      setIsGeneratingAi(true);
+      setAiProgressText("Gemini AI savollar yaratmoqda...");
+      const aiQuestions = await generateAiQuizQuestions(words, mode, 5, (msg) => {
+        setAiProgressText(msg);
+      });
+
+      if (aiQuestions && aiQuestions.length > 0) {
+        setSessionQuestions(aiQuestions);
+        setCurrentIndex(0);
+        setScore(0);
+        setSelectedOption(null);
+        setUserInput("");
+        setIsConfirmed(false);
+        setIsFinished(false);
+        setStartTime(Date.now());
+        setTotalTime(0);
+        Toast.show({
+          type: "success",
+          text1: "AI Savollar tayyor!",
+          text2: "5 ta yangi interaktiv test savoli tuzildi",
+        });
+      } else {
+        Toast.show({
+          type: "error",
+          text1: "Xatolik",
+          text2: "AI savol yarata olmadi",
+        });
+      }
+    } catch (err: any) {
+      console.error("AI Quiz error:", err);
+      Toast.show({
+        type: "error",
+        text1: "AI xatolik",
+        text2: err?.message || "Savollar yaratishda xatolik yuz berdi",
+      });
+    } finally {
+      setIsGeneratingAi(false);
+      setAiProgressText("");
+    }
   };
 
   const handleSelect = (option: string) => {
@@ -366,11 +522,13 @@ export default function QuizScreen() {
   const currentQuiz = sessionQuestions[currentIndex];
 
   const [currentFrom, currentTo] = mode.split("-");
-  const langNames: Record<string, string> = { uz: "o'zbek", en: "ingliz", ru: "rus" };
-  const targetLang = langNames[currentTo] || "tarjimani";
+  const langNames: Record<string, string> = {
+    uz: t("uzbek") || "o'zbek",
+    en: t("english") || "ingliz",
+    ru: t("russian") || "rus",
+  };
+  const targetLang = langNames[currentTo] || "";
 
-  const currentModeData = QUIZ_MODES.find(m => m.id === mode);
-  const currentColor = currentModeData?.color ?? theme.tint;
   const progressPercent = sessionQuestions.length > 0 ? ((currentIndex) / sessionQuestions.length) * 100 : 0;
 
   return (
@@ -389,17 +547,44 @@ export default function QuizScreen() {
               <Text style={[styles.title, { color: theme.text }]}>
                 {t("quiz")}
               </Text>
-              <View
-                style={[
-                  styles.progressBadge,
-                  {
-                    backgroundColor: isDark ? 'rgba(99,102,241,0.12)' : Palette.indigo50,
-                  },
-                ]}
-              >
-                <Text style={[styles.progressText, { color: theme.tint }]}>
-                  {currentIndex + 1} / {sessionQuestions.length}
-                </Text>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <TouchableOpacity
+                  style={[
+                    styles.aiHeaderBtn,
+                    {
+                      backgroundColor: isDark ? "rgba(99,102,241,0.18)" : Palette.indigo50,
+                      borderColor: theme.tint,
+                    },
+                  ]}
+                  onPress={handleGenerateAiQuiz}
+                  disabled={isGeneratingAi}
+                  activeOpacity={0.8}
+                >
+                  {isGeneratingAi ? (
+                    <ActivityIndicator size="small" color={theme.tint} />
+                  ) : (
+                    <Ionicons name="sparkles" size={15} color={theme.tint} />
+                  )}
+                  <Text style={[styles.aiHeaderBtnText, { color: theme.tint }]}>
+                    {isGeneratingAi ? "Tuzilmoqda..." : "AI Savollar"}
+                  </Text>
+                </TouchableOpacity>
+
+                {sessionQuestions.length > 0 && (
+                  <View
+                    style={[
+                      styles.progressBadge,
+                      {
+                        backgroundColor: isDark ? 'rgba(99,102,241,0.12)' : Palette.indigo50,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.progressText, { color: theme.tint }]}>
+                      {currentIndex + 1} / {sessionQuestions.length}
+                    </Text>
+                  </View>
+                )}
               </View>
             </View>
 
@@ -501,16 +686,30 @@ export default function QuizScreen() {
                     isDark ? Shadows.dark.md : Shadows.light.md,
                   ]}
                 >
-                  <View style={[styles.questionTypeBadge, { backgroundColor: isDark ? 'rgba(99,102,241,0.12)' : Palette.indigo50 }]}>
-                    <Ionicons 
-                      name={currentQuiz.type === 'input' ? 'create' : currentQuiz.type === 'speech' ? 'mic' : 'list'} 
-                      size={12} 
-                      color={theme.tint} 
-                    />
-                    <Text style={[styles.questionTypeBadgeText, { color: theme.tint }]}>
-                      {currentQuiz.type === 'input' ? 'Yozing' : currentQuiz.type === 'speech' ? 'Ayting' : 'Tanlang'}
-                    </Text>
+                  <View style={styles.questionCardHeader}>
+                    <View style={[styles.questionTypeBadge, { backgroundColor: isDark ? 'rgba(99,102,241,0.12)' : Palette.indigo50 }]}>
+                      <Ionicons 
+                        name={currentQuiz.type === 'input' ? 'create' : currentQuiz.type === 'speech' ? 'mic' : 'list'} 
+                        size={12} 
+                        color={theme.tint} 
+                      />
+                      <Text style={[styles.questionTypeBadgeText, { color: theme.tint }]}>
+                        {currentQuiz.type === 'input' ? (t("quizTypeWrite") || 'Yozing') : currentQuiz.type === 'speech' ? (t("quizTypeSpeak") || 'Ayting') : (t("quizTypeSelect") || 'Tanlang')}
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.speakQuestionBtn,
+                        { backgroundColor: isDark ? "rgba(99,102,241,0.15)" : Palette.indigo50 },
+                      ]}
+                      onPress={() => speakQuestion(currentQuiz.question, currentFrom)}
+                      hitSlop={UI.hitSlop}
+                    >
+                      <Ionicons name="volume-medium" size={16} color={theme.tint} />
+                    </TouchableOpacity>
                   </View>
+
                   <Text style={[styles.questionText, { color: theme.text }]}>
                     {currentQuiz.question}
                   </Text>
@@ -533,16 +732,39 @@ export default function QuizScreen() {
                     },
                   ]}
                 >
-                  <TextInput
-                    style={[styles.answerInput, { color: theme.text }]}
-                    placeholder={`${targetLang} tilida yozing...`}
-                    placeholderTextColor={theme.muted}
-                    value={userInput}
-                    onChangeText={setUserInput}
-                    editable={!isConfirmed}
-                    autoFocus
-                    onSubmitEditing={handleConfirm}
-                  />
+                  <View style={styles.inputWithMicRow}>
+                    <TextInput
+                      style={[styles.answerInput, { flex: 1, color: theme.text }]}
+                      placeholder={`${targetLang} ${t("writeInTargetLang") || "tilida yozing..."}`}
+                      placeholderTextColor={theme.muted}
+                      value={userInput}
+                      onChangeText={setUserInput}
+                      editable={!isConfirmed}
+                      autoFocus
+                      onSubmitEditing={handleConfirm}
+                    />
+                    <TouchableOpacity
+                      style={[
+                        styles.inputMicBtn,
+                        {
+                          backgroundColor: isListening
+                            ? Palette.rose500
+                            : isDark
+                            ? "rgba(99,102,241,0.15)"
+                            : Palette.indigo50,
+                        },
+                      ]}
+                      onPress={isListening ? stopListening : startListening}
+                      disabled={isConfirmed}
+                      hitSlop={UI.hitSlop}
+                    >
+                      <Ionicons
+                        name={isListening ? "mic" : "mic-outline"}
+                        size={18}
+                        color={isListening ? "#fff" : theme.tint}
+                      />
+                    </TouchableOpacity>
+                  </View>
                 </MotiView>
               ) : ENABLE_SPEECH_RECOGNITION && currentQuiz.type === "speech" ? (
                 <View style={styles.voiceArea}>
@@ -610,6 +832,31 @@ export default function QuizScreen() {
                 </View>
               )}
 
+              {/* AI Explanation Box */}
+              {isConfirmed && currentQuiz?.explanation ? (
+                <MotiView
+                  from={{ opacity: 0, translateY: 8 }}
+                  animate={{ opacity: 1, translateY: 0 }}
+                  style={[
+                    styles.explanationBox,
+                    {
+                      backgroundColor: isDark ? "rgba(99,102,241,0.12)" : Palette.indigo50,
+                      borderColor: isDark ? "rgba(99,102,241,0.3)" : Palette.indigo100,
+                    },
+                  ]}
+                >
+                  <View style={styles.explanationHeader}>
+                    <Ionicons name="sparkles" size={16} color={theme.tint} />
+                    <Text style={[styles.explanationTitle, { color: theme.tint }]}>
+                      AI Tushuntirish
+                    </Text>
+                  </View>
+                  <Text style={[styles.explanationText, { color: theme.text }]}>
+                    {currentQuiz.explanation}
+                  </Text>
+                </MotiView>
+              ) : null}
+
               {/* Confirm Button */}
               <View style={styles.footer}>
                 {(selectedOption || ((currentQuiz.type === "input" || (ENABLE_SPEECH_RECOGNITION && currentQuiz.type === "speech")) && userInput.trim())) && !isConfirmed && (
@@ -634,13 +881,31 @@ export default function QuizScreen() {
               </View>
             </View>
           ) : (
-          <View style={[styles.centered, { padding: 20 }]}>
+          <View style={[styles.centered, { padding: 24 }]}>
             <View style={[styles.emptyQuizIcon, { backgroundColor: isDark ? 'rgba(99,102,241,0.1)' : Palette.indigo50 }]}>
-              <Ionicons name="language" size={48} color={theme.tint} />
+              <Ionicons name="sparkles" size={44} color={theme.tint} />
             </View>
-            <Text style={[styles.errorText, { color: theme.textSecondary }]}>
-              {mode.toUpperCase()}: {t("minWordsError")}
+            <Text style={[styles.emptyQuizTitle, { color: theme.text }]}>
+              Gemini AI Savollar Generatori
             </Text>
+            <Text style={[styles.errorText, { color: theme.textSecondary, marginBottom: 20, maxWidth: 320 }]}>
+              {mode.toUpperCase()}{" bo'yicha sun'iy intellekt orqali yangi, kontekstual test savollarini yarating."}
+            </Text>
+            <TouchableOpacity
+              style={[styles.aiGenerateLargeBtn, { backgroundColor: theme.tint }]}
+              onPress={handleGenerateAiQuiz}
+              disabled={isGeneratingAi}
+              activeOpacity={0.85}
+            >
+              {isGeneratingAi ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Ionicons name="sparkles" size={20} color="#fff" />
+              )}
+              <Text style={styles.aiGenerateLargeBtnText}>
+                {isGeneratingAi ? (aiProgressText || "Savollar tuzilmoqda...") : "AI Savollar yaratish"}
+              </Text>
+            </TouchableOpacity>
           </View>
         )}
         </ScrollView>
@@ -714,6 +979,20 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginBottom: UI.spacing.lg,
   },
+  questionCardHeader: {
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 16,
+  },
+  speakQuestionBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   questionTypeBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -721,7 +1000,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: UI.borderRadius.pill,
-    marginBottom: 16,
   },
   questionTypeBadgeText: {
     ...Typography.caption,
@@ -730,10 +1008,23 @@ const styles = StyleSheet.create({
   questionText: { ...Typography.headingLarge, textAlign: "center" },
   optionsContainer: { gap: 0 },
   inputContainer: {
-    padding: 14,
+    padding: 12,
+    paddingHorizontal: 14,
     borderRadius: UI.borderRadius.large,
     borderWidth: 2,
     marginTop: UI.spacing.md,
+  },
+  inputWithMicRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  inputMicBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: "center",
+    justifyContent: "center",
   },
   answerInput: {
     ...Typography.headingSmall,
@@ -828,7 +1119,60 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 20,
+    marginBottom: 16,
+  },
+  emptyQuizTitle: {
+    ...Typography.headingMedium,
+    fontWeight: "700",
+    marginBottom: 8,
+    textAlign: "center",
+  },
+  aiHeaderBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: UI.borderRadius.pill,
+    borderWidth: 1,
+  },
+  aiHeaderBtnText: {
+    ...Typography.labelSmall,
+    fontWeight: "700",
+  },
+  explanationBox: {
+    padding: 14,
+    borderRadius: UI.borderRadius.medium,
+    borderWidth: 1,
+    marginTop: 14,
+    gap: 6,
+  },
+  explanationHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  explanationTitle: {
+    ...Typography.labelSmall,
+    fontWeight: "800",
+  },
+  explanationText: {
+    ...Typography.bodySmall,
+    lineHeight: 18,
+  },
+  aiGenerateLargeBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 24,
+    borderRadius: UI.borderRadius.pill,
+  },
+  aiGenerateLargeBtnText: {
+    color: "#fff",
+    ...Typography.labelLarge,
+    fontWeight: "700",
   },
   errorText: { ...Typography.bodyMedium, textAlign: "center" },
 });

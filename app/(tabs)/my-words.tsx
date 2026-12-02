@@ -11,6 +11,8 @@ import { useCallback, useState } from "react";
 import {
   Platform,
   Alert,
+  ActivityIndicator,
+  Modal,
   ScrollView,
   SectionList,
   StyleSheet,
@@ -19,6 +21,8 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import * as Speech from "expo-speech";
+import { generateStoryWithAi, AiStoryResult } from "@/services/geminiService";
 import Toast from "react-native-toast-message";
 
 type Mode = "uz-en" | "en-uz" | "uz-ru" | "ru-uz" | "en-ru" | "ru-en";
@@ -66,6 +70,12 @@ export default function MyWordsScreen() {
   const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
   const [selectedWordIds, setSelectedWordIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
+
+  const [isStoryModalVisible, setIsStoryModalVisible] = useState(false);
+  const [isGeneratingStory, setIsGeneratingStory] = useState(false);
+  const [aiStory, setAiStory] = useState<AiStoryResult | null>(null);
+  const [isStorySpeaking, setIsStorySpeaking] = useState(false);
+  const [showStoryTranslation, setShowStoryTranslation] = useState(false);
 
   const applyFilters = useCallback(
     (words: any[], filter: FilterMode, query: string) => {
@@ -145,6 +155,80 @@ export default function MyWordsScreen() {
     setSelectedWordIds(new Set());
   };
 
+  const handleGenerateStory = async () => {
+    if (selectedWordIds.size === 0) return;
+    const selectedWords = allWords.filter((w) => selectedWordIds.has(w.id));
+    if (selectedWords.length === 0) return;
+
+    setIsStoryModalVisible(true);
+    setIsGeneratingStory(true);
+    setAiStory(null);
+    setShowStoryTranslation(false);
+
+    try {
+      const wordsInput = selectedWords.map((w) => ({
+        word: w.en || w.uz || w.ru || "",
+        translation: w.uz || w.ru || w.en || "",
+      }));
+      const res = await generateStoryWithAi(wordsInput, "English");
+      setAiStory(res);
+    } catch {
+      Toast.show({
+        type: "error",
+        text1: "AI Hikoya xatosi",
+        text2: "Hikoyani yaratib bo'lmadi",
+      });
+      setIsStoryModalVisible(false);
+    } finally {
+      setIsGeneratingStory(false);
+    }
+  };
+
+  const handleToggleStorySpeech = () => {
+    if (isStorySpeaking) {
+      Speech.stop();
+      setIsStorySpeaking(false);
+    } else if (aiStory?.story) {
+      const cleanStory = aiStory.story.replace(/\*\*/g, "");
+      setIsStorySpeaking(true);
+      Speech.speak(cleanStory, {
+        language: "en-US",
+        rate: 0.85,
+        onDone: () => setIsStorySpeaking(false),
+        onError: () => setIsStorySpeaking(false),
+      });
+    }
+  };
+
+  const renderStoryWithHighlights = (
+    storyText: string,
+    textColor: string,
+    highlightColor: string,
+  ) => {
+    const parts = storyText.split(/(\*\*[^*]+\*\*)/g);
+    return (
+      <Text style={[styles.storyText, { color: textColor }]}>
+        {parts.map((part, index) => {
+          if (part.startsWith("**") && part.endsWith("**")) {
+            const word = part.slice(2, -2);
+            return (
+              <Text
+                key={index}
+                style={[
+                  styles.highlightedWord,
+                  { color: highlightColor },
+                ]}
+              >
+                {word}
+              </Text>
+            );
+          }
+          return part;
+        })}
+      </Text>
+    );
+  };
+
   const deleteSelectedWords = async () => {
     if (selectedWordIds.size === 0) return;
 
@@ -154,7 +238,7 @@ export default function MyWordsScreen() {
         Toast.show({
           type: "success",
           text1: t("deleted") || "O'chirildi",
-          text2: `${selectedWordIds.size} ta so'z o'chirildi`,
+          text2: `${selectedWordIds.size} ${t("words") || "ta so'z"} ${t("deleted") || "o'chirildi"}`,
         });
         setSelectedWordIds(new Set());
         setIsMultiSelectMode(false);
@@ -163,14 +247,14 @@ export default function MyWordsScreen() {
         Toast.show({
           type: "error",
           text1: t("error") || "Xatolik",
-          text2: "So'zlarni o'chirishda xatolik",
+          text2: t("error") || "So'zlarni o'chirishda xatolik",
         });
       }
     };
 
     if (Platform.OS === "web") {
       const confirmed = window.confirm(
-        `${t("areYouSure") || "Ishonchingiz komilmi?"} (${selectedWordIds.size} so'z o'chiriladi)`,
+        `${t("deleteSelectedConfirm") || "Tanlangan so'zlarni o'chirishni tasdiqlaysizmi?"} (${selectedWordIds.size} ${t("words") || "so'z"})`,
       );
       if (confirmed) {
         performDelete();
@@ -178,7 +262,7 @@ export default function MyWordsScreen() {
     } else {
       Alert.alert(
         t("deleteWord") || "So'zlarni o'chirish",
-        `${t("areYouSure") || "Ishonchingiz komilmi?"} (${selectedWordIds.size} so'z o'chiriladi)`,
+        `${t("deleteSelectedConfirm") || "Tanlangan so'zlarni o'chirishni tasdiqlaysizmi?"} (${selectedWordIds.size} ${t("words") || "so'z"})`,
         [
           { text: t("no") || "Yo'q", style: "cancel" },
           { text: t("yes") || "Ha", style: "destructive", onPress: performDelete },
@@ -257,7 +341,7 @@ export default function MyWordsScreen() {
             <Ionicons name="search" size={18} color={theme.muted} />
             <TextInput
               style={[styles.searchInput, { color: theme.text }]}
-              placeholder="Lug'atdan qidirish..."
+              placeholder={t("searchPlaceholder") || "Qidirish..."}
               placeholderTextColor={theme.muted}
               value={searchQuery}
               onChangeText={handleSearch}
@@ -307,7 +391,7 @@ export default function MyWordsScreen() {
                   },
                 ]}
               >
-                Barchasi
+                {t("selectAll") || "Barchasi"}
               </Text>
               <View
                 style={[
@@ -417,7 +501,7 @@ export default function MyWordsScreen() {
           >
             <View style={styles.selectionInfo}>
               <Text style={[styles.selectionCount, { color: theme.text }]}>
-                {selectedWordIds.size} ta tanlandi
+                {selectedWordIds.size} {t("selectedCount") || "ta tanlandi"}
               </Text>
             </View>
 
@@ -430,7 +514,7 @@ export default function MyWordsScreen() {
                 ]}
               >
                 <Text style={{ color: theme.tint, ...Typography.labelSmall }}>
-                  Barchasini tanlash
+                  {t("selectAllWords") || "Barchasini tanlash"}
                 </Text>
               </TouchableOpacity>
 
@@ -440,7 +524,22 @@ export default function MyWordsScreen() {
                   style={[styles.selectActionSmallBtn, { backgroundColor: theme.surfaceSubtle }]}
                 >
                   <Text style={{ color: theme.textSecondary, ...Typography.labelSmall }}>
-                    Bekor qilish
+                    {t("cancel") || "Bekor qilish"}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {selectedWordIds.size > 0 && (
+                <TouchableOpacity
+                  onPress={handleGenerateStory}
+                  style={[
+                    styles.aiStoryBtn,
+                    { backgroundColor: theme.tint },
+                  ]}
+                >
+                  <Ionicons name="sparkles" size={14} color="#fff" />
+                  <Text style={styles.aiStoryBtnText}>
+                    AI Hikoya
                   </Text>
                 </TouchableOpacity>
               )}
@@ -458,7 +557,7 @@ export default function MyWordsScreen() {
                 ]}
               >
                 <Ionicons name="trash" size={16} color="#fff" />
-                <Text style={styles.deleteSelectedBtnText}>O'chirish</Text>
+                <Text style={styles.deleteSelectedBtnText}>{t("deleteWord") || "O'chirish"}</Text>
               </TouchableOpacity>
             </View>
           </MotiView>
@@ -521,12 +620,12 @@ export default function MyWordsScreen() {
                 <Ionicons name="library-outline" size={36} color={theme.tint} />
               </View>
               <Text style={[styles.emptyStateTitle, { color: theme.text }]}>
-                {searchQuery ? "So'z topilmadi" : "Lug'at bo'sh"}
+                {searchQuery ? (t("noWordsFound") || "So'z topilmadi") : (t("noWordsTitle") || "Lug'at bo'sh")}
               </Text>
               <Text style={[styles.emptyStateSub, { color: theme.textSecondary }]}>
                 {searchQuery
-                  ? `"${searchQuery}" bo'yicha hech qanday natija chiqmadi`
-                  : "Bu toifaga hali so'zlar kiritilmagan. Yangi so'z qo'shishni boshlang!"}
+                  ? (t("noSearchResults") || "Qidiruv bo'yicha hech qanday natija chiqmadi")
+                  : (t("noWordsSub") || "Bu toifaga hali so'zlar kiritilmagan. Yangi so'z qo'shishni boshlang!")}
               </Text>
               <TouchableOpacity
                 style={[styles.addFirstBtn, { backgroundColor: theme.tint }]}
@@ -541,6 +640,247 @@ export default function MyWordsScreen() {
             </MotiView>
           }
         />
+
+        {/* ── AI STORY MODAL ── */}
+        <Modal
+          visible={isStoryModalVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            Speech.stop();
+            setIsStorySpeaking(false);
+            setIsStoryModalVisible(false);
+          }}
+        >
+          <View style={styles.modalOverlay}>
+            <View
+              style={[
+                styles.storyModalCard,
+                {
+                  backgroundColor: theme.card,
+                  borderColor: theme.border,
+                },
+                isDark ? Shadows.dark.lg : Shadows.light.lg,
+              ]}
+            >
+              {/* Header */}
+              <View style={styles.storyModalHeader}>
+                <View style={styles.storyModalTitleRow}>
+                  <View
+                    style={[
+                      styles.storyIconBadge,
+                      {
+                        backgroundColor: isDark
+                          ? "rgba(99,102,241,0.2)"
+                          : Palette.indigo50,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="sparkles" size={18} color={theme.tint} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={[styles.storyModalTitle, { color: theme.text }]}
+                      numberOfLines={1}
+                    >
+                      {aiStory?.title || "AI Kontekst Hikoyasi"}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.storyModalSubtitle,
+                        { color: theme.textSecondary },
+                      ]}
+                    >
+                      {selectedWordIds.size}{" ta so'z ishtirokida"}
+                    </Text>
+                  </View>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    Speech.stop();
+                    setIsStorySpeaking(false);
+                    setIsStoryModalVisible(false);
+                  }}
+                  style={[
+                    styles.modalCloseBtn,
+                    { backgroundColor: theme.surfaceSubtle },
+                  ]}
+                >
+                  <Ionicons name="close" size={20} color={theme.textSecondary} />
+                </TouchableOpacity>
+              </View>
+
+              {/* Content */}
+              {isGeneratingStory ? (
+                <View style={styles.storyLoadingContainer}>
+                  <ActivityIndicator size="large" color={theme.tint} />
+                  <Text style={[styles.storyLoadingText, { color: theme.text }]}>
+                    {"Gemini AI hikoya to'qimoqda..."}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.storyLoadingSubtext,
+                      { color: theme.textSecondary },
+                    ]}
+                  >
+                    {"So'zlarni kontekstda eslab qolish uchun maxsus syujet"}
+                  </Text>
+                </View>
+              ) : aiStory ? (
+                <ScrollView
+                  style={styles.storyScroll}
+                  showsVerticalScrollIndicator={false}
+                >
+                  {/* Story Section */}
+                  <View
+                    style={[
+                      styles.storyBox,
+                      {
+                        backgroundColor: isDark
+                          ? "rgba(99,102,241,0.08)"
+                          : Palette.indigo50,
+                        borderColor: isDark
+                          ? "rgba(99,102,241,0.25)"
+                          : Palette.indigo100,
+                      },
+                    ]}
+                  >
+                    {renderStoryWithHighlights(
+                      aiStory.story,
+                      theme.text,
+                      theme.tint,
+                    )}
+
+                    {/* Audio Playback Bar */}
+                    <View style={styles.storyAudioRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.storyPlayBtn,
+                          {
+                            backgroundColor: isStorySpeaking
+                              ? Palette.rose500
+                              : theme.tint,
+                          },
+                        ]}
+                        onPress={handleToggleStorySpeech}
+                      >
+                        <Ionicons
+                          name={isStorySpeaking ? "stop" : "volume-high"}
+                          size={18}
+                          color="#fff"
+                        />
+                        <Text style={styles.storyPlayBtnText}>
+                          {isStorySpeaking ? "To'xtatish" : "Ovozli tinglash"}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {/* Uzbek Translation Accordion */}
+                  <TouchableOpacity
+                    style={[
+                      styles.translationToggle,
+                      {
+                        borderColor: theme.border,
+                        backgroundColor: theme.surfaceSubtle,
+                      },
+                    ]}
+                    onPress={() =>
+                      setShowStoryTranslation(!showStoryTranslation)
+                    }
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <Ionicons name="language" size={16} color={theme.tint} />
+                      <Text
+                        style={[
+                          styles.translationToggleText,
+                          { color: theme.text },
+                        ]}
+                      >
+                        {"O'zbekcha tarjimasi"}
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name={showStoryTranslation ? "chevron-up" : "chevron-down"}
+                      size={18}
+                      color={theme.textSecondary}
+                    />
+                  </TouchableOpacity>
+
+                  {showStoryTranslation && (
+                    <MotiView
+                      from={{ opacity: 0, translateY: -4 }}
+                      animate={{ opacity: 1, translateY: 0 }}
+                      style={[
+                        styles.translationBox,
+                        {
+                          backgroundColor: theme.card,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.translationText,
+                          { color: theme.textSecondary },
+                        ]}
+                      >
+                        {aiStory.translation}
+                      </Text>
+                    </MotiView>
+                  )}
+
+                  {/* Words Used Tags */}
+                  <View style={styles.wordsUsedSection}>
+                    <Text
+                      style={[
+                        styles.wordsUsedTitle,
+                        { color: theme.textSecondary },
+                      ]}
+                    >
+                      {"Hikoyadagi so'zlar:"}
+                    </Text>
+                    <View style={styles.wordsUsedChips}>
+                      {aiStory.wordsUsed.map((w, i) => (
+                        <View
+                          key={i}
+                          style={[
+                            styles.wordChip,
+                            {
+                              backgroundColor: isDark
+                                ? "rgba(99,102,241,0.15)"
+                                : Palette.indigo100,
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name="checkmark-circle"
+                            size={12}
+                            color={theme.tint}
+                          />
+                          <Text
+                            style={[
+                              styles.wordChipText,
+                              { color: theme.tint },
+                            ]}
+                          >
+                            {w}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                </ScrollView>
+              ) : null}
+            </View>
+          </View>
+        </Modal>
       </View>
     </View>
   );
@@ -756,6 +1096,169 @@ const styles = StyleSheet.create({
   addFirstBtnText: {
     color: "#fff",
     ...Typography.labelMedium,
+    fontWeight: "700",
+  },
+
+  // AI Story Styles
+  aiStoryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: UI.borderRadius.small,
+  },
+  aiStoryBtnText: {
+    color: "#fff",
+    ...Typography.labelSmall,
+    fontWeight: "700",
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 16,
+  },
+  storyModalCard: {
+    width: "100%",
+    maxWidth: 540,
+    maxHeight: "85%",
+    borderRadius: UI.borderRadius.xl,
+    borderWidth: 1,
+    padding: 20,
+  },
+  storyModalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 16,
+  },
+  storyModalTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    flex: 1,
+  },
+  storyIconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  storyModalTitle: {
+    ...Typography.headingSmall,
+    fontWeight: "800",
+  },
+  storyModalSubtitle: {
+    ...Typography.caption,
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  storyLoadingContainer: {
+    paddingVertical: 48,
+    alignItems: "center",
+    gap: 12,
+  },
+  storyLoadingText: {
+    ...Typography.bodyMedium,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  storyLoadingSubtext: {
+    ...Typography.caption,
+    textAlign: "center",
+    maxWidth: 280,
+  },
+  storyScroll: {
+    flexGrow: 0,
+  },
+  storyBox: {
+    padding: 16,
+    borderRadius: UI.borderRadius.large,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  storyText: {
+    ...Typography.bodyLarge,
+    lineHeight: 26,
+  },
+  highlightedWord: {
+    fontWeight: "800",
+    textDecorationLine: "underline",
+  },
+  storyAudioRow: {
+    marginTop: 14,
+    flexDirection: "row",
+    justifyContent: "flex-end",
+  },
+  storyPlayBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: UI.borderRadius.pill,
+  },
+  storyPlayBtnText: {
+    color: "#fff",
+    ...Typography.labelSmall,
+    fontWeight: "700",
+  },
+  translationToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: 12,
+    borderRadius: UI.borderRadius.medium,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  translationToggleText: {
+    ...Typography.labelMedium,
+    fontWeight: "600",
+  },
+  translationBox: {
+    padding: 14,
+    borderRadius: UI.borderRadius.medium,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  translationText: {
+    ...Typography.bodyMedium,
+    lineHeight: 22,
+  },
+  wordsUsedSection: {
+    marginTop: 6,
+    marginBottom: 10,
+  },
+  wordsUsedTitle: {
+    ...Typography.caption,
+    fontWeight: "700",
+    marginBottom: 8,
+  },
+  wordsUsedChips: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  wordChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: UI.borderRadius.xs,
+  },
+  wordChipText: {
+    ...Typography.caption,
     fontWeight: "700",
   },
 });
